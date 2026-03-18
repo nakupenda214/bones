@@ -71,7 +71,7 @@ class FrameRecorder:
         self.height = height
         self.fps = fps
         self.output_path = output_path
-        self.output_file_name = file_name 
+        self.output_file_name = file_name
         self.codec = codec
         self.queue: queue.Queue = queue.Queue(max_queue)
         self.stop_event = threading.Event()
@@ -169,8 +169,8 @@ class OpenCVRenderer(Module, Renderer, PlayerEventListener):
         self.is_playing = False # 播放状态标志，用于控制渲染
         self.is_paused = False  # 暂停状态标志，用于控制渲染画面
 
-    async def setup(self, 
-                    config: PlayerConfig, 
+    async def setup(self,
+                    config: PlayerConfig,
                     player: Player,
                     download_buffer: DownloadBufferImpl,
                     enhance_buffer: EnhanceBufferImpl,
@@ -205,7 +205,7 @@ class OpenCVRenderer(Module, Renderer, PlayerEventListener):
         if self.task_start is None: # 如果任务未开始，返回0
             return 0
         return max(self.task_total - (time.perf_counter() - self.task_start), 0) # 返回剩余任务时间（总时间 - 已用时间）
-    
+
     # 获取当前正在渲染的片段的索引
     def get_current_render_segment_index(self):
         return self.current_segment_index
@@ -353,9 +353,9 @@ class OpenCVRenderer(Module, Renderer, PlayerEventListener):
             # if self.frame_recorder:
             #     self.frame_recorder.submit(frame)
             # 添加信息覆盖层
-            # frame = self._add_overlay(frame)
-            # if self.frame_recorder:
-            #     self.frame_recorder.submit(frame)
+            frame = self._add_overlay(frame)
+            if self.frame_recorder:
+                self.frame_recorder.submit(frame)
 
             # 显示帧
             cv2.imshow(self.window_name, frame)

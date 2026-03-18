@@ -550,7 +550,9 @@ class PlaybackAnalyzer(
         avg_freeze = float(total_stall_duration / num_seg) if num_seg > 0 else 0.0
 
         # 4) 计算 QoE
-        qoe = float(avg_vmaf - oscillation_vmaf - avg_freeze / 10.0)
+        avg_vmaf_safe = float(avg_vmaf) if avg_vmaf is not None else 0.0
+        oscillation_vmaf_safe = float(oscillation_vmaf) if oscillation_vmaf is not None else 0.0
+        qoe = float(avg_vmaf_safe - oscillation_vmaf_safe - avg_freeze / 10.0)
 
         # ===== 构建结果数据字典 =====
         data = {

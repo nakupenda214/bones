@@ -1,6 +1,7 @@
 import sys
 import os
 import tqdm
+import logging
 import torch
 import torchvision.transforms as T
 import PyNvCodec as nvc
@@ -260,6 +261,10 @@ class TensorConverter:
         self.to_rgb = nvc.PySurfaceConverter(display_W, display_H, nvc.PixelFormat.RGB_PLANAR, nvc.PixelFormat.RGB, self.gpu_id)
         # 创建颜色空间转换上下文
         self.context = nvc.ColorspaceConversionContext(nvc.ColorSpace.BT_601, nvc.ColorRange.MPEG)
+        self.log = logging.getLogger("TensorConverter")
+        self._probe_every = 30
+        self._probe_count = 0
+        self.probe_enabled = False
 
     def surface_to_tensor(self, surface: nvc.Surface) -> torch.Tensor:
         """
@@ -320,6 +325,33 @@ class TensorConverter:
         """
         # 移除批次维度
         img_tensor = torch.squeeze(img_tensor, 0)
+        if self.probe_enabled and self._probe_count % self._probe_every == 0:
+            try:
+                t = img_tensor.detach()
+                ch_mean = t.mean(dim=(1, 2)).cpu().numpy()
+                ch_min = t.amin(dim=(1, 2)).cpu().numpy()
+                ch_max = t.amax(dim=(1, 2)).cpu().numpy()
+                imbalance = float(ch_mean.max() - ch_mean.min())
+                self.log.info(
+                    "T2SProbe count=%d mean=(%.4f,%.4f,%.4f) min=(%.4f,%.4f,%.4f) max=(%.4f,%.4f,%.4f) imbalance=%.4f",
+                    self._probe_count,
+                    float(ch_mean[0]), float(ch_mean[1]), float(ch_mean[2]),
+                    float(ch_min[0]), float(ch_min[1]), float(ch_min[2]),
+                    float(ch_max[0]), float(ch_max[1]), float(ch_max[2]),
+                    imbalance,
+                )
+                if float(ch_max.min()) < 0.03 or imbalance > 0.35:
+                    self.log.warning(
+                        "T2SProbeAbnormal count=%d mean=(%.4f,%.4f,%.4f) min=(%.4f,%.4f,%.4f) max=(%.4f,%.4f,%.4f) imbalance=%.4f",
+                        self._probe_count,
+                        float(ch_mean[0]), float(ch_mean[1]), float(ch_mean[2]),
+                        float(ch_min[0]), float(ch_min[1]), float(ch_min[2]),
+                        float(ch_max[0]), float(ch_max[1]), float(ch_max[2]),
+                        imbalance,
+                    )
+            except Exception as probe_exc:
+                self.log.debug("T2SProbe skipped: %s", probe_exc)
+        self._probe_count += 1
         # 确保值在[0, 1]范围内
         img = torch.clamp(img_tensor, 0.0, 1.0)
         # 反归一化到[0, 255]范围并确保内存连续
@@ -342,9 +374,13 @@ class TensorConverter:
         )
         # 将平面RGB转换为标准RGB格式
         surface = self.to_rgb.Execute(surface, self.context)
-        # 注释掉的表面克隆操作（备用方案）
-        # return surface.Clone(self.gpu_id)
-        return surface
+        if surface is None or surface.Empty():
+            raise RuntimeError("tensor_to_surface produced empty surface")
+        # Detach returned surface from converter-internal reuse to avoid temporal overwrite artifacts.
+        try:
+            return surface.Clone(gpu_id)
+        except Exception:
+            return surface
 
 
 class DecoderWrapper:

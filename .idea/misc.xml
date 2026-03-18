@@ -3,5 +3,5 @@
   <component name="Black">
     <option name="sdkName" value="SR" />
   </component>
-  <component name="ProjectRootManager" version="2" project-jdk-name="SR" project-jdk-type="Python SDK" />
+  <component name="ProjectRootManager" version="2" project-jdk-name="video" project-jdk-type="Python SDK" />
 </project>

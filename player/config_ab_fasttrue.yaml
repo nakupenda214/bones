@@ -1,0 +1,11 @@
+﻿input: data/video_mp4box/bbb.mpd
+trace: data/3Glogs/report.2010-09-13_1003CEST.json
+mod_downloader: trace
+mod_renderer: opengl
+mod_enhancer: imdn_always
+mod_nes: bones
+run_dir: output/istream_run_dir_ab_fasttrue
+log: output/logs
+metric_output: output/data
+use_fast_complete: true
+opengl_tensor_retry_protect: true

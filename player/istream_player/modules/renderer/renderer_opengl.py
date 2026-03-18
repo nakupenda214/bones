@@ -31,39 +31,39 @@ import PyNvCodec as nvc
 import torch
 
 
-# FPS日志记录器类 - 用于监控和记录渲染帧率
+# FPS - 
 class FPSLogger:
     def __init__(self, interval=1):
-        # 日志记录间隔（秒），默认每秒记录一次
+        # 
         self.interval = interval
-        # 帧计数器，用于统计在间隔时间内的帧数
+        # 
         self.framecount = 0
-        # 上次记录时间戳，用于计算时间间隔
+        # 
         self.seconds = time.perf_counter()
 
         self.fps = 0
 
     def log(self, titlebar=True, fmt="fps : {0}"):
-        # 增加帧计数
+        # 
         self.framecount += 1
-        # 检查是否到达记录间隔
+        # 
         if self.seconds + self.interval < time.perf_counter():
-            # 计算FPS（帧数除以时间间隔）
+            # FPS
             self.fps = self.framecount / self.interval
-            # 重置帧计数
+            # 
             self.framecount = 0
-            # 更新记录时间戳
+            # 
             self.seconds = time.perf_counter()
-            # 根据参数决定输出方式
+            # 
             if titlebar:
-                # 在窗口标题栏显示FPS
+                # FPS
                 try:
                     glutSetWindowTitle(fmt.format(self.fps).encode('utf-8'))
                 except:
-                    pass  # 忽略标题设置错误
+                    pass  # 
                 return fmt.format(self.fps)
             else:
-                # 返回FPS字符串
+                # FPS
                 return fmt.format(self.fps)
         return None
 
@@ -150,326 +150,394 @@ class FrameRecorder:
         self.log.info("Frame recorder stopped: %s", self.output_path)
 
 
-# OpenGL渲染器实现类 - 继承自Module、Renderer和PlayerEventListener接口
-# 负责使用OpenGL和CUDA进行硬件加速的视频渲染，支持原始帧和增强帧的显示
+# OpenGL - ModuleRendererPlayerEventListener
+# OpenGLCUDA
 @ModuleOption("opengl", requires=[Player, DownloadBufferImpl, EnhanceBufferImpl, BandwidthMeter])
 class OpenGLRenderer(Module, Renderer, PlayerEventListener):
-    # 获取日志记录器实例，用于记录OpenGL渲染相关的日志信息
+    # OpenGL
     log = logging.getLogger("OpenGL Renderer")
 
     def __init__(self) -> None:
-        # 调用父类构造函数，初始化模块基础功能
+        # 
         super().__init__()
-        # 播放器配置对象，包含所有配置参数
+        # 
         self.config = None
-        # 显示宽度，渲染窗口的宽度
+        # 
         self.width = None
-        # 显示高度，渲染窗口的高度
+        # 
         self.height = None
-        # 目标帧率，用于控制渲染速度
+        # 
         self.fps = None
-        # 数据缓冲区，用于存储从GPU下载的帧数据
+        # GPU
         self.data = None
-        # 渲染设备类型（CPU或GPU），决定渲染路径
+        # CPUGPU
         self.device = None
         self.frame_recorder: Optional[FrameRecorder] = None
 
-        # OpenGL相关
+        # OpenGL
         self.window_name = "iStream Player - OpenGL"
 
-        # NVIDIA Surface下载器，用于将GPU表面数据下载到CPU
+        # NVIDIA SurfaceGPUCPU
         self.nv_down = None
-        # NVIDIA Frame上传器，用于将CPU数据上传到GPU
+        # NVIDIA FrameCPUGPU
         self.nv_up = None
-        # 上次渲染时间戳，用于帧率控制
+        # 
         self.last_render_time = None
 
-        # FPS日志记录器实例，用于监控渲染性能
+        # FPS
         self.fps_logger = FPSLogger()
 
-        # 任务开始时间，用于计算剩余渲染时间
+        # 
         self.task_start = None
-        # 任务总时间，用于计算剩余渲染时间
+        # 
         self.task_total = None
 
-        # 张量转换器，用于GPU张量和Surface之间的转换
+        # GPUSurface
         self.tensor_converter = None
 
-        # 线程控制
+        # 
         self.render_thread = None
         self.stop_flag = False
         self.frame_queue = queue.Queue(maxsize=10)
 
-        # 当前段信息
+        # 
         self.current_segment_index = None
 
 
-        # 缓冲区和带宽计量器
+        # 
         self.download_buffer = None
         self.enhance_buffer = None
         self.bw_meter = None
 
         self.current_fps = 0
+        self._trace_every_n_frames = 30
+        self._trace_global_frame_idx = 0
+        self._trace_segment_frame_idx = 0
+        self._trace_in_decoder_wrapper = False
+        self._trace_last_source = None
+        self.gl_initialized = False
+        self.pbo = None
+        self.cuda_pbo = None
+        self.texture = None
+        self.cuda_img = None
+        self.program = None
+        self.vao = None
+        self._probe_data = None
+        self._last_probe_mean = None
+        self._last_probe_sample = None
+        self._probe_interval_frames = 5
+        self._flicker_delta_threshold = 18.0
+        self.enable_probe_debug = False
+        self.enable_tensor_retry_protect = False
 
-    # 设置方法 - 初始化OpenGL渲染器的配置参数和依赖组件
+    #  - OpenGL
     async def setup(self,
                     config: PlayerConfig,
                     player: Player,
                     download_buffer: DownloadBufferImpl,
                     enhance_buffer: EnhanceBufferImpl,
                     bw_meter: BandwidthMeter):
-        # 将当前实例注册为播放器的事件监听器
+        # 
         player.add_listener(self)
-        # 保存播放器配置对象
+        # 
         self.config = config
-        # 从配置中获取显示宽度和高度
+        # 
         self.width, self.height = config.display_width, config.display_height
-        # 从配置中获取目标帧率
+        # 
         self.fps = config.display_fps
-        # 从配置中获取渲染设备类型
+        # 
         self.device = config.renderer_device
+        self.enable_probe_debug = bool(getattr(config, "opengl_probe_debug", False))
+        self.enable_tensor_retry_protect = bool(getattr(config, "opengl_tensor_retry_protect", False))
 
-        # 保存缓冲区和带宽计量器
+        # 
         self.download_buffer = download_buffer
         self.enhance_buffer = enhance_buffer
         self.bw_meter = bw_meter
 
-        # 创建NVIDIA Surface下载器，用于CPU渲染路径
+        # NVIDIA SurfaceCPU
         self.nv_down = nvc.PySurfaceDownloader(self.width, self.height, nvc.PixelFormat.RGB, 0)
-        # 创建NVIDIA Frame上传器，用于CPU渲染路径
+        self.resizer = nvc.PySurfaceResizer(self.width, self.height, nvc.PixelFormat.RGB, 0)
+        # NVIDIA FrameCPU
         self.nv_up = nvc.PyFrameUploader(self.width, self.height, nvc.PixelFormat.RGB, 0)
-        # 初始化数据缓冲区，用于存储RGB像素数据
+        # RGB
         self.data = np.zeros((self.width * self.height, 3), np.uint8)
+        self._probe_data = np.zeros((self.width * self.height, 3), np.uint8)
 
-        # 创建张量转换器，用于GPU张量转换
+        # GPU
         self.tensor_converter = TensorConverter(self.width, self.height, self.width, self.height, 0)
 
         self.log.info(f"OpenGL Renderer initialized: {self.width}x{self.height} @ {self.fps}fps")
 
-        self._init_recorder()  # 初始化帧记录器
+        self._init_recorder()  # 
 
-    # 计算剩余任务时间的方法
+    # 
     def remain_task(self):
-        # 如果任务未开始，返回0
+        # 0
         if self.task_start is None:
             return 0
-        # 返回剩余任务时间（总时间 - 已用时间）
+        #  - 
         return max(self.task_total - (time.perf_counter() - self.task_start), 0)
 
-    # 获取当前正在渲染的片段的索引
+    # 
     def get_current_render_segment_index(self):
         return self.current_segment_index
 
-    # 段播放开始事件处理器 - 渲染器的核心方法
+    #  - 
     async def on_segment_playback_start(self, segments: Dict[int, Segment]):
-        """当片段开始播放时调用"""
-        # 首次渲染时的初始化
-        if self.last_render_time is None:
-            # 设置显示窗口
+        """"""
+        # 
+        if not self.gl_initialized:
+            # 
             self.setup_display(self.width, self.height)
-            # 设置OpenGL环境
+            # OpenGL
             self.setup_opengl()
-            # 创建纹理对象
+            # 
             self.create_textures()
-            # 注释掉的CUDA-GL握手，在需要时调用
-            # self.cuda_gl_handshake()
+            # CUDA-GL
+            self.cuda_gl_handshake()
+            self.gl_initialized = True
 
-        # 处理每个自适应集的段
+        # 
         for as_idx in segments:
             segment = segments[as_idx]
-            # 重置帧率节拍参考，避免跨片段累计导致加速或减速
+            # 
             self.current_segment_index = (int)(segment.url.split('segment_')[1].split('.')[0])
+            self._trace_segment_frame_idx = 0
 
             self.last_render_time = None
-            # 记录渲染开始信息
+            # 
             self.log.info(f"Rendering segment {segment.url}")
 
-            # 检查段是否有预解码数据
+            # 
             if segment.decode_data is None:
-                # 如果没有预解码数据，创建解码器进行实时解码
+                # 
                 decoder = DecoderNvCodec(self.config, segment, resize=True)
-                # 执行CUDA-GL握手，建立GPU内存共享
-                self.cuda_gl_handshake()
 
-                # 逐帧解码和渲染循环
+                # 
                 frame_count = 0
                 while True:
-                    # 定期处理GLUT事件（每10帧处理一次），防止窗口无响应
+                    # GLUT10
                     if frame_count % 10 == 0:
                         glutMainLoopEvent()
 
-                    # 解码一帧
+                    # 
                     surf = decoder.decode_one_frame()
 
-                    # 检查是否解码完成
+                    # 
                     if surf is None:
                         break
 
-                    # 如果是首次渲染，记录开始时间
+                    # 
                     if self.last_render_time is None:
                         self.last_render_time = time.perf_counter()
 
-                    # 渲染帧
+                    # 
                     await self._render_one_frame(surf)
 
-                    # 控制帧率
+                    # 
                     next_render_time = self.last_render_time + 1 / self.fps
                     sleep_time = max(next_render_time - time.perf_counter(), 0)
                     await asyncio.sleep(sleep_time)
                     self.last_render_time = next_render_time
                     frame_count += 1
             else:
-                # 如果有预解码数据，直接渲染增强后的帧
+                # 
                 frame_count = 0
-                for surf in segment.decode_data:
-                    # 定期处理GLUT事件（每10帧处理一次），防止窗口无响应
+                for item in segment.decode_data:
+                    # Fast-complete may append a DecoderWrapper instead of predecoded frames.
+                    if hasattr(item, "decode_next_frame"):
+                        await self._render_decoder_wrapper(item)
+                        continue
+
+                    surf = item
+                    # GLUT10
                     if frame_count % 10 == 0:
                         glutMainLoopEvent()
 
-                    # 如果是首次渲染，记录开始时间
+                    # 
                     if self.last_render_time is None:
                         self.last_render_time = time.perf_counter()
 
-                    # 渲染帧
+                    # 
                     await self._render_one_frame(surf)
 
-                    # 控制帧率
+                    # 
                     next_render_time = self.last_render_time + 1 / self.fps
                     sleep_time = max(next_render_time - time.perf_counter(), 0)
                     await asyncio.sleep(sleep_time)
                     self.last_render_time = next_render_time
                     frame_count += 1
 
-                # 播放完成后释放内存
+                # 
                 segment.decode_data = None
 
-    # 设置显示窗口的方法 - 创建可见窗口但避免事件循环阻塞
+    async def _render_decoder_wrapper(self, decoder_wrapper):
+        """Render frames produced by DecoderWrapper in fast-complete mode."""
+        frame_count = 0
+        self._trace_in_decoder_wrapper = True
+        try:
+            while decoder_wrapper.has_more_frames():
+                if frame_count % 10 == 0:
+                    glutMainLoopEvent()
+                surf = decoder_wrapper.decode_next_frame()
+                if surf is None:
+                    break
+
+                if self.last_render_time is None:
+                    self.last_render_time = time.perf_counter()
+
+                await self._render_one_frame(surf)
+
+                next_render_time = self.last_render_time + 1 / self.fps
+                sleep_time = max(next_render_time - time.perf_counter(), 0)
+                await asyncio.sleep(sleep_time)
+                self.last_render_time = next_render_time
+                frame_count += 1
+        finally:
+            self._trace_in_decoder_wrapper = False
+
+    #  - 
     def setup_display(self, width, height):
-        # 记录显示设置开始信息
+        # 
         self.log.info(f"Setting up display {width}x{height}")
 
-        # 初始化GLUT库
+        # GLUT
         glutInit(sys.argv)
-        # 设置显示模式：RGBA颜色、双缓冲、深度缓冲
+        # RGBA
         glutInitDisplayMode(GLUT_RGBA | GLUT_DOUBLE | GLUT_DEPTH)
-        # 设置窗口大小
+        # 
         glutInitWindowSize(width, height)
-        # 设置窗口位置
+        # 
         glutInitWindowPosition(100, 100)
-        # 创建可见窗口
+        # 
         glutCreateWindow(b"iStream Player - OpenGL")
 
-        # 设置基本的GLUT回调函数
+        # GLUT
         glutDisplayFunc(self._glut_display_callback)
 
-        # 禁用自动重绘，避免与我们的异步渲染冲突
+        # 
         glutIdleFunc(None)
 
-        # 记录显示设置完成信息
+        # 
         self.log.info(f"Finished setting up display {width}x{height}")
 
-    # GLUT显示回调函数
+    # GLUT
     def _glut_display_callback(self):
-        # 这个回调函数会被GLUT调用，但我们不在这里进行渲染
-        # 渲染在异步循环中进行
+        # GLUT
+        # 
         pass
 
-    # 设置OpenGL环境的方法
+    # OpenGL
     def setup_opengl(self):
-        # 编译着色器程序
+        # 
         self.program = self.compile_shaders()
-        # 初始化PyCUDA
+        # PyCUDA
         import pycuda.autoinit
         import pycuda.gl.autoinit
 
-        # 创建顶点数组对象
-        self.vao = GLuint()
-        glCreateVertexArrays(1, self.vao)
+        # Core-profile-safe VAO creation.
+        self.vao = glGenVertexArrays(1)
+        glBindVertexArray(self.vao)
+        glDisable(GL_DEPTH_TEST)
+        glDisable(GL_CULL_FACE)
+        glViewport(0, 0, self.width, self.height)
 
-    # 创建纹理对象的方法
+    # 
     def create_textures(self):
-        # 创建用于GL显示的纹理
+        # GL
         self.texture = glGenTextures(1)
-        # 激活纹理单元0
+        # 0
         glActiveTexture(GL_TEXTURE0)
-        # 绑定纹理
+        # 
         glBindTexture(GL_TEXTURE_2D, self.texture)
-        # 创建2D纹理，使用RGB格式
+        # 2DRGB
         glTexImage2D(
             GL_TEXTURE_2D,
-            0,  # 细节级别
-            GL_RGB,  # 内部格式
-            self.width,  # 纹理宽度
-            self.height,  # 纹理高度
-            0,  # 边框
-            GL_RGB,  # 像素格式
-            GL_UNSIGNED_BYTE,  # 数据类型
-            ctypes.c_void_p(0),  # 数据指针（初始为空）
+            0,  # 
+            GL_RGB,  # 
+            self.width,  # 
+            self.height,  # 
+            0,  # 
+            GL_RGB,  # 
+            GL_UNSIGNED_BYTE,  # 
+            ctypes.c_void_p(0),  # 
         )
-        # 设置纹理包装参数
+        # 
         glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT)
         glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT)
-        # 设置纹理过滤参数
+        # 
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
-        # 解绑纹理
+        # 
         glBindTexture(GL_TEXTURE_2D, 0)
-        # 创建CUDA注册的图像对象，用于GPU内存共享
+        # CUDAGPU
         self.cuda_img = pycuda.gl.RegisteredImage(
             int(self.texture), GL_TEXTURE_2D, pycuda.gl.graphics_map_flags.NONE
         )  # WRITE_DISCARD)
 
-    # CUDA-GL握手方法 - 建立GPU内存共享
-    def cuda_gl_handshake(self):
-        # 创建像素缓冲区对象（PBO）
+    # CUDA-GL - GPU
+    def cuda_gl_handshake(self, force_recreate: bool = False):
+        # Create once and reuse across segments to avoid churn/flicker.
+        if (not force_recreate) and self.pbo is not None and self.cuda_pbo is not None:
+            return
+        if self.cuda_pbo is not None:
+            try:
+                self.cuda_pbo.unregister()
+            except Exception:
+                pass
+            self.cuda_pbo = None
+        if self.pbo is not None:
+            try:
+                glDeleteBuffers(1, [int(self.pbo)])
+            except Exception:
+                pass
+            self.pbo = None
+
+        # PBO
         self.pbo = glGenBuffers(1)
-        # 绑定PBO
-        glBindBuffer(GL_ARRAY_BUFFER, self.pbo)
-        # 为PBO分配数据
-        glBufferData(GL_ARRAY_BUFFER, self.data, GL_DYNAMIC_DRAW)
-        # 解绑PBO
-        glBindBuffer(GL_ARRAY_BUFFER, 0)
-        # 初始化PyCUDA
+        # PBO
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, self.pbo)
+        # PBO
+        glBufferData(GL_PIXEL_UNPACK_BUFFER, self.data.nbytes, None, GL_DYNAMIC_DRAW)
+        # PBO
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0)
+        # PyCUDA
         import pycuda.autoinit
         import pycuda.gl.autoinit
 
-        # 创建CUDA注册的缓冲区对象
+        # CUDA
         self.cuda_pbo = pycuda.gl.RegisteredBuffer(int(self.pbo))
-        # 重置顶点数组对象
-        self.vao = 0
-        # 创建顶点数组对象
-        glGenVertexArrays(1, self.vao)
-        # 绑定顶点数组对象
-        glBindVertexArray(self.vao)
 
-    # 编译着色器程序的方法
+    # 
     def compile_shaders(self):
-        # 顶点着色器源代码
+        # 
         vertex_shader_source = """
         #version 450 core
         out vec2 uv;
         void main( void)
         {
-            // 声明硬编码的位置数组
-            const vec2 vertices[4] = vec2[4](vec2(-0.5,  0.5),
-                                                 vec2( 0.5,  0.5),
-                                                 vec2( 0.5, -0.5),
-                                                 vec2(-0.5, -0.5));
-            // 使用gl_VertexID索引到我们的数组
-            uv=vertices[gl_VertexID]+vec2(0.5,0.5);
-            uv.y = 1.0 - uv.y; // 垂直翻转纹理
-            gl_Position = vec4(2*vertices[gl_VertexID],1.0,1.0);
-            }
+            // Fullscreen triangle: avoids diagonal seams and triangle artifacts.
+            const vec2 vertices[3] = vec2[3](
+                vec2(-1.0, -1.0),
+                vec2( 3.0, -1.0),
+                vec2(-1.0,  3.0)
+            );
+            vec2 pos = vertices[gl_VertexID];
+            uv = pos * 0.5 + vec2(0.5, 0.5);
+            uv.y = 1.0 - uv.y;
+            gl_Position = vec4(pos, 0.0, 1.0);
+        }
         """
 
-        # 创建顶点着色器
+        # 
         vertex_shader = glCreateShader(GL_VERTEX_SHADER)
-        # 设置着色器源代码
+        # 
         glShaderSource(vertex_shader, vertex_shader_source)
-        # 编译着色器
+        # 
         glCompileShader(vertex_shader)
 
-        # 片段着色器源代码
+        # 
         fragment_shader_source = """
         #version 450 core
         uniform sampler2D s;
@@ -481,149 +549,323 @@ class OpenGLRenderer(Module, Renderer, PlayerEventListener):
         }
         """
 
-        # 创建片段着色器
+        # 
         fragment_shader = glCreateShader(GL_FRAGMENT_SHADER)
-        # 设置着色器源代码
+        # 
         glShaderSource(fragment_shader, fragment_shader_source)
-        # 编译着色器
+        # 
         glCompileShader(fragment_shader)
 
-        # 创建着色器程序
+        # 
         program = glCreateProgram()
-        # 附加顶点着色器
+        # 
         glAttachShader(program, vertex_shader)
-        # 附加片段着色器
+        # 
         glAttachShader(program, fragment_shader)
-        # 链接程序
+        # 
         glLinkProgram(program)
-        # 清理不再需要的着色器
+        # 
         glDeleteShader(vertex_shader)
         glDeleteShader(fragment_shader)
 
         return program
 
-    # 将输入转换为设备格式的方法
+    # 
     def to_device(self, surf : nvc.Surface | torch.Tensor):
-        # 原始帧（NVIDIA Surface）
+        # NVIDIA Surface
         if isinstance(surf, nvc.Surface):
             return surf
 
-        # 增强帧（PyTorch张量）
+        # PyTorch
         if isinstance(surf, torch.Tensor):
-            # 将张量移动到GPU
+            # GPU
             surf = surf.cuda()  # move to GPU
-            # 将张量转换为Surface
+            # Ensure tensor writes are visible before NVCodec conversion.
+            torch.cuda.synchronize()
+            # Surface
             surf = self.tensor_converter.tensor_to_surface(surf)
+            # Ensure converted surface is ready before GL copy path reads it.
+            torch.cuda.synchronize()
             return surf
 
-    async def _render_one_frame(self, surf):
-        """渲染单帧"""
-        try:
-            # 将输入转换为设备格式
-            surf = self.to_device(surf)
+        return None
 
-            # 通过CPU和系统内存进行纹理更新
+    async def _render_one_frame(self, surf):
+        """"""
+        try:
+            original_type_name = type(surf).__name__
+            is_tensor_input = isinstance(surf, torch.Tensor)
+            original_tensor = surf if is_tensor_input else None
+            # 
+            surf = self.to_device(surf)
+            if surf is None:
+                self.log.warning("Skip unsupported frame object: %s", original_type_name)
+                return
+            if is_tensor_input and self.enable_tensor_retry_protect and self._is_surface_artifact(surf):
+                self.log.warning(
+                    "Tensor frame looks abnormal before upload; retry convert once seg=%s frame=%d",
+                    self.current_segment_index,
+                    self._trace_segment_frame_idx,
+                )
+                try:
+                    retry_tensor = original_tensor.cuda()
+                    torch.cuda.synchronize()
+                    surf = self.tensor_converter.tensor_to_surface(retry_tensor)
+                    torch.cuda.synchronize()
+                except Exception as retry_exc:
+                    self.log.warning("Retry tensor_to_surface failed: %s", retry_exc)
+            if isinstance(surf, nvc.Surface):
+                surf = self._resize_surface_if_needed(surf)
+            source_kind = "decoder_wrapper" if self._trace_in_decoder_wrapper else ("tensor" if is_tensor_input else "surface")
+            source_changed = source_kind != self._trace_last_source
+            if source_changed:
+                self._trace_last_source = source_kind
+                if self.enable_probe_debug:
+                    self._log_probe_stats(surf, source_kind, tag="source_changed")
+            if self.enable_probe_debug and self._trace_global_frame_idx % self._probe_interval_frames == 0:
+                self._log_flicker_probe(surf, source_kind)
+
+            # CPU
             if self.device == "cpu":
-                # 将Surface数据下载到CPU，然后用这些数据更新GL纹理
+                # SurfaceCPUGL
                 success = self.nv_down.DownloadSingleSurface(surf, self.data)
                 if not success:
                     self.log.info("Could not download Cuda Surface to CPU")
                     return
 
-                # 清屏
+                # 
                 glClearBufferfv(GL_COLOR, 0, (0, 0, 0))
-                # 绑定着色器程序
+                # 
                 glUseProgram(self.program)
 
-                # 激活纹理单元0
+                # 0
                 glActiveTexture(GL_TEXTURE0)
-                # 绑定纹理
+                # 
                 glBindTexture(GL_TEXTURE_2D, self.texture)
-                # 更新纹理子图像
+                # 
                 glTexSubImage2D(
                     GL_TEXTURE_2D,
-                    0,  # 细节级别
-                    0, 0,  # 偏移量
-                    self.width,  # 宽度
-                    self.height,  # 高度
-                    GL_RGB,  # 像素格式
-                    GL_UNSIGNED_BYTE,  # 数据类型
-                    self.data,  # 数据
+                    0,  # 
+                    0, 0,  # 
+                    self.width,  # 
+                    self.height,  # 
+                    GL_RGB,  # 
+                    GL_UNSIGNED_BYTE,  # 
+                    self.data,  # 
                 )
+                if source_changed or (self._trace_segment_frame_idx % self._trace_every_n_frames == 0):
+                    self.log.info(
+                        "FrameTrace seg=%s seg_frame=%d global_frame=%d source=%s device=cpu surf=%dx%d",
+                        self.current_segment_index,
+                        self._trace_segment_frame_idx,
+                        self._trace_global_frame_idx,
+                        source_kind,
+                        surf.Width(),
+                        surf.Height(),
+                    )
             else:
-                # GPU渲染路径
-                # 清屏
+                # GPU
+                # 
                 glClearBufferfv(GL_COLOR, 0, (0, 0, 0))
-                # 绑定着色器程序
+                # 
                 glUseProgram(self.program)
 
-                # 从surface.Plane_Ptr()复制到PBO，然后从PBO更新纹理
+                # surface.Plane_Ptr()PBOPBO
                 src_plane = surf.PlanePtr()
-                # 映射PBO到CUDA内存
-                buffer_mapping = self.cuda_pbo.map()
-                # 获取设备指针和大小
+                if is_tensor_input:
+                    # Guard against async producer/consumer hazards.
+                    pycuda.driver.Context.synchronize()
+                expected_row_bytes = self.width * 3
+                src_pitch = src_plane.Pitch()
+                if src_pitch < expected_row_bytes:
+                    self.log.warning(
+                        "Skip frame due to invalid pitch: src_pitch=%d < expected_row_bytes=%d",
+                        src_pitch, expected_row_bytes
+                    )
+                    return
+                # PBOCUDA
+                try:
+                    buffer_mapping = self.cuda_pbo.map()
+                except Exception as map_exc:
+                    if "invalid resource handle" in str(map_exc).lower():
+                        self.log.warning("CUDA-GL handle invalid, recreating PBO/CUDA registration")
+                        self.cuda_gl_handshake(force_recreate=True)
+                        buffer_mapping = self.cuda_pbo.map()
+                    else:
+                        raise
+                # 
                 buffptr, buffsize = buffer_mapping.device_ptr_and_size()
-                # 创建2D内存复制对象
+                # 2D
                 cpy = pycuda.driver.Memcpy2D()
-                # 设置源设备内存
+                # 
                 cpy.set_src_device(src_plane.GpuMem())
-                # 设置目标设备内存
+                # 
                 cpy.set_dst_device(buffptr)
-                # 设置复制宽度（字节）
-                cpy.width_in_bytes = src_plane.Width()
-                # 设置源内存间距
-                cpy.src_pitch = src_plane.Pitch()
-                # 设置目标内存间距
-                cpy.dst_pitch = self.width * 3
-                # 设置复制高度
+                # 
+                cpy.width_in_bytes = expected_row_bytes
+                # 
+                cpy.src_pitch = src_pitch
+                # 
+                cpy.dst_pitch = expected_row_bytes
+                # 
                 cpy.height = src_plane.Height()
-                # 执行内存复制
+                # 
                 cpy(aligned=True)
-                # 注释掉的同步操作
-                # pycuda.driver.Context.synchronize() ## not required?
-                # 取消映射
+                # Ensure PBO upload sees fully copied bytes.
+                pycuda.driver.Context.synchronize()
+                # 
                 buffer_mapping.unmap()
-                # 从PBO更新OpenGL纹理
+                # PBOOpenGL
                 glActiveTexture(GL_TEXTURE0)
                 glBindTexture(GL_TEXTURE_2D, self.texture)
                 glBindBuffer(GL_PIXEL_UNPACK_BUFFER, int(self.pbo))
                 glTexSubImage2D(
                     GL_TEXTURE_2D,
-                    0,  # 细节级别
-                    0, 0,  # 偏移量
-                    self.width,  # 宽度
-                    self.height,  # 高度
-                    GL_RGB,  # 像素格式
-                    GL_UNSIGNED_BYTE,  # 数据类型
-                    ctypes.c_void_p(0),  # 数据指针（从PBO读取）
+                    0,  # 
+                    0, 0,  # 
+                    self.width,  # 
+                    self.height,  # 
+                    GL_RGB,  # 
+                    GL_UNSIGNED_BYTE,  # 
+                    ctypes.c_void_p(0),  # PBO
                 )
+                if source_changed or (self._trace_segment_frame_idx % self._trace_every_n_frames == 0):
+                    self.log.info(
+                        "FrameTrace seg=%s seg_frame=%d global_frame=%d source=%s device=cuda surf=%dx%d src_pitch=%d row_bytes=%d height=%d",
+                        self.current_segment_index,
+                        self._trace_segment_frame_idx,
+                        self._trace_global_frame_idx,
+                        source_kind,
+                        surf.Width(),
+                        surf.Height(),
+                        src_pitch,
+                        expected_row_bytes,
+                        src_plane.Height(),
+                    )
 
-            # 激活纹理单元0
+            # 0
             glActiveTexture(GL_TEXTURE0)
-            # 绑定纹理
+            # 
             glBindTexture(GL_TEXTURE_2D, self.texture)
-            # 发送uniform变量到程序并绘制四边形
+            # uniform
             glUniform1i(glGetUniformLocation(self.program, b"s"), 0)
-            # 绘制四边形（全屏）
-            glDrawArrays(GL_QUADS, 0, 4)
+            # 
+            glDrawArrays(GL_TRIANGLES, 0, 3)
 
-            # 交换前后缓冲区，显示渲染结果
+            # 
             glutSwapBuffers()
 
-            # 更新FPS显示
+            # FPS
             fps_text = self.fps_logger.log()
             if fps_text:
                 self.current_fps = fps_text
+            self._trace_segment_frame_idx += 1
+            self._trace_global_frame_idx += 1
 
         except Exception as e:
             self.log.error(f"Error rendering frame: {e}")
 
-    # 渲染单帧的方法 - 渲染器的核心渲染逻辑（保留原有接口）
+    def _log_probe_stats(self, surf: nvc.Surface, source_kind: str, tag: str):
+        if self._probe_data is None:
+            return
+        try:
+            ok = self.nv_down.DownloadSingleSurface(surf, self._probe_data)
+            if not ok:
+                self.log.warning(
+                    "ProbeStats seg=%s seg_frame=%d source=%s tag=%s download_failed",
+                    self.current_segment_index,
+                    self._trace_segment_frame_idx,
+                    source_kind,
+                    tag,
+                )
+                return
+            frame = self._probe_data.reshape((self.height, self.width, 3))
+            mean_rgb = frame.mean(axis=(0, 1))
+            std_rgb = frame.std(axis=(0, 1))
+            delta = None
+            if self._last_probe_mean is not None:
+                delta = float(np.abs(mean_rgb - self._last_probe_mean).mean())
+            self._last_probe_mean = mean_rgb
+            self.log.info(
+                "ProbeStats seg=%s seg_frame=%d source=%s tag=%s mean_rgb=(%.2f,%.2f,%.2f) std_rgb=(%.2f,%.2f,%.2f) delta_prev=%.2f",
+                self.current_segment_index,
+                self._trace_segment_frame_idx,
+                source_kind,
+                tag,
+                float(mean_rgb[0]), float(mean_rgb[1]), float(mean_rgb[2]),
+                float(std_rgb[0]), float(std_rgb[1]), float(std_rgb[2]),
+                -1.0 if delta is None else delta,
+            )
+        except Exception as probe_exc:
+            self.log.warning("ProbeStats failed: %s", probe_exc)
+
+    def _log_flicker_probe(self, surf: nvc.Surface, source_kind: str):
+        if self._probe_data is None:
+            return
+        try:
+            ok = self.nv_down.DownloadSingleSurface(surf, self._probe_data)
+            if not ok:
+                return
+            frame = self._probe_data.reshape((self.height, self.width, 3))
+            # Downsample by stride for cheap temporal probe.
+            sample = frame[::16, ::16, :].astype(np.float32)
+            if self._last_probe_sample is not None:
+                delta = float(np.abs(sample - self._last_probe_sample).mean())
+                if delta >= self._flicker_delta_threshold:
+                    self.log.warning(
+                        "FlickerProbe seg=%s seg_frame=%d global_frame=%d source=%s delta=%.2f threshold=%.2f",
+                        self.current_segment_index,
+                        self._trace_segment_frame_idx,
+                        self._trace_global_frame_idx,
+                        source_kind,
+                        delta,
+                        self._flicker_delta_threshold,
+                    )
+            ch_mean = sample.mean(axis=(0, 1))
+            low_frac = float((sample < 3).mean())
+            high_frac = float((sample > 252).mean())
+            max_ch = float(ch_mean.max())
+            min_ch = float(ch_mean.min())
+            # Catch abnormal near-solid or heavily tinted flashes (black/blue/purple screens).
+            if low_frac > 0.82 or high_frac > 0.82 or (max_ch - min_ch) > 80.0:
+                self.log.warning(
+                    "ArtifactProbe seg=%s seg_frame=%d global_frame=%d source=%s mean_rgb=(%.2f,%.2f,%.2f) low_frac=%.3f high_frac=%.3f",
+                    self.current_segment_index,
+                    self._trace_segment_frame_idx,
+                    self._trace_global_frame_idx,
+                    source_kind,
+                    float(ch_mean[0]), float(ch_mean[1]), float(ch_mean[2]),
+                    low_frac,
+                    high_frac,
+                )
+            self._last_probe_sample = sample
+        except Exception as probe_exc:
+            self.log.debug("FlickerProbe skipped: %s", probe_exc)
+
+    def _is_surface_artifact(self, surf: nvc.Surface) -> bool:
+        if self._probe_data is None:
+            return False
+        try:
+            ok = self.nv_down.DownloadSingleSurface(surf, self._probe_data)
+            if not ok:
+                return False
+            frame = self._probe_data.reshape((self.height, self.width, 3))
+            sample = frame[::16, ::16, :].astype(np.float32)
+            ch_mean = sample.mean(axis=(0, 1))
+            low_frac = float((sample < 3).mean())
+            high_frac = float((sample > 252).mean())
+            max_ch = float(ch_mean.max())
+            min_ch = float(ch_mean.min())
+            return low_frac > 0.82 or high_frac > 0.82 or (max_ch - min_ch) > 80.0
+        except Exception:
+            return False
+
+    #  - 
     def render_one_frame(self, surf: nvc.Surface | torch.Tensor):
-        # 创建异步任务来执行渲染
+        # 
         asyncio.create_task(self._render_one_frame(surf))
 
-    # 添加监听器方法 - 将监听器添加到监听器列表
+    #  - 
     def add_listener(self, listener: PlayerEventListener):
         pass
 
@@ -632,9 +874,8 @@ class OpenGLRenderer(Module, Renderer, PlayerEventListener):
         height = surf.Height()
         if width == self.width and height == self.height:
             return surf
-        # 对于OpenGL，我们假设表面已经正确调整大小
-        # 如果需要，可以在这里添加调整大小逻辑
-        return surf
+        resized = self.resizer.Execute(surf)
+        return resized or surf
 
     def _init_recorder(self):
         if self.config is None or not self.config.save_rendered_video:
@@ -661,7 +902,7 @@ class OpenGLRenderer(Module, Renderer, PlayerEventListener):
         self.log.info("Recording rendered output to %s", output_path)
 
     async def cleanup(self):
-        """清理资源"""
+        """"""
         self._cleanup_resources()
         self.log.info("OpenGL Renderer cleaned up")
 
@@ -669,7 +910,37 @@ class OpenGLRenderer(Module, Renderer, PlayerEventListener):
         if self.frame_recorder:
             self.frame_recorder.close()
             self.frame_recorder = None
+        if self.cuda_pbo is not None:
+            try:
+                self.cuda_pbo.unregister()
+            except Exception:
+                pass
+            self.cuda_pbo = None
+        if self.pbo is not None:
+            try:
+                glDeleteBuffers(1, [int(self.pbo)])
+            except Exception:
+                pass
+            self.pbo = None
+        if self.texture is not None:
+            try:
+                glDeleteTextures(1, [int(self.texture)])
+            except Exception:
+                pass
+            self.texture = None
+        if self.program is not None:
+            try:
+                glDeleteProgram(int(self.program))
+            except Exception:
+                pass
+            self.program = None
+        if self.vao is not None:
+            try:
+                glDeleteVertexArrays(1, [int(self.vao)])
+            except Exception:
+                pass
+            self.vao = None
 
     def __del__(self):
-        """析构函数"""
+        """"""
         self._cleanup_resources()

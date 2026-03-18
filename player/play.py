@@ -1,7 +1,12 @@
 import asyncio
 import json
 import logging
+
+
 import os
+os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+
+
 import sys
 from datetime import datetime
 from typing import Dict, List
@@ -49,7 +54,7 @@ def main():
 
     composer = PlayerComposer()
     composer.register_core_modules()
-    
+
     # 先创建默认配置
     config = PlayerConfig()
     # 创建命令行参数解析器，传入config实例以使用config.py中的默认值

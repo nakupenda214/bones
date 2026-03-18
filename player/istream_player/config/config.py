@@ -87,7 +87,7 @@ class PlayerConfig:
     # 带宽测量模块 - 负责网络带宽的实时测量
     mod_bw: str = "bw_meter"
     # 网络感知调度器模块 - 基于网络状态的智能调度算法
-    mod_nes: str = "dynamic_greedy" # bones dynamic_greedy bola_greedy buffer_greedy tput_greedy nas
+    mod_nes: str = "bones" # bones dynamic_greedy bola_greedy buffer_greedy tput_greedy nas
     # 任务调度器模块 - 管理各种任务的调度执行
     mod_scheduler: str = "scheduler"
     # 下载缓冲区模块 - 管理下载数据的缓冲
@@ -107,14 +107,20 @@ class PlayerConfig:
     # 控制视频增强帧间隔
     enhance_frame_interval = 0 # 0:每帧都增强
     # 是否启用提前检测
-    use_fast_complete = False
+    use_fast_complete = True
+    # 是否启用 OpenGL 调试探针（会明显增加开销，默认关闭）
+    opengl_probe_debug: bool = False
+    # 是否启用 tensor 帧上传前的重试保护（依赖探针，默认关闭）
+    opengl_tensor_retry_protect: bool = False
+    # SR 链路调试探针（EnhTensorProbe/T2SProbe），默认关闭
+    sr_probe_debug: bool = False
 
 
     # ======================
     # 缓冲区配置
     # ======================
     # 最大缓冲持续时间 (秒) - 缓冲区能存储的最大视频时长
-    buffer_duration: float = 30  # maximum buffer level (s)
+    buffer_duration: float = 20  # maximum buffer level (s)
     # 安全缓冲水位 (秒) - 保证流畅播放的安全缓冲时长
     safe_buffer_level: float = 6
     # 紧急缓冲水位 (秒) - 触发紧急下载的最低缓冲时长
